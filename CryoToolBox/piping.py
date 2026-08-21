@@ -754,6 +754,63 @@ class PipeTee(Tee, Pipe):
             f'{self.direction}'
 
 
+# TODO new, needs review
+class DivRunTee(ctb.piping.PipeTee):
+    """
+    NPS Tee with diverging flow in run direction.
+    flow_split : ratio of run flow to combined flow (m_dot2/m_dot1).
+    """
+
+    def __init__(self, D_nom, SCH=40, c=0 * u.inch, flow_split=0):
+        # D_nom and SCH go as positional arguments to Pipe __init__
+        super().__init__(D_nom, SCH, c, direction="run")
+        self.type = "NPS div tee"
+        self.fs = flow_split
+
+    def info(self):
+        return f'{self.type}, {self.D}" SCH {self.SCH}, ' + f"{self.direction}"
+
+    def K(self, Re=None):
+        fs = self.fs
+        # Rennels 16.5
+        K12_1 = 0.36 - 0.98 * fs + 0.62 * fs**2 + 0.03 * fs**8
+        # Adapted from Rennels for combined flow
+        K_eff = K12_1 + fs**2 - 1
+        """ The loss coefficient of
+        certain flow paths can actually have a negative value
+        under certain flow conditions, which means that an
+        energy increase has occurred in that flow path.
+        Rennels 16, p. 178."""
+        # Conservative approach K >= 0
+        return max(K_eff, 0)
+
+
+# TODO new, needs review
+class ConvRunTee(ctb.piping.PipeTee):
+    """
+    NPS Tee with convergent flow in run direction.
+    Conservatively assuming sharp edge r=0.
+    flow_split : ratio of run flow to combined flow (m_dot2/m_dot1).
+    """
+
+    def __init__(self, D_nom, SCH=40, c=0 * u.inch, flow_split=0):
+        # D_nom and SCH go as positional arguments to Pipe __init__
+        super().__init__(D_nom, SCH, c, direction="run")
+        self.type = "NPS conv tee"
+        self.fs = flow_split
+
+    def info(self):
+        return f'{self.type}, {self.D}" SCH {self.SCH}, ' + f"{self.direction}"
+
+    def K(self, Re=None):
+        fs = self.fs
+        # Rennels 16.22
+        K21_1 = 1 - 0.95 * fs**2 - 2 * 0.08 * (fs - fs**2) - 2 * 0.23 * (1 - fs)
+        # Adapted from Rennels for combined flow
+        K_eff = K21_1 + 1 - fs**2
+        return K_eff
+
+
 class Valve(PipingElement):
     """
     Generic valve with known Cv.
