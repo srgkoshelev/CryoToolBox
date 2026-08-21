@@ -2543,3 +2543,54 @@ def Kv_to_Cv(Kv):
     """
     Kv *= ureg.m**3 / (ureg.h * ureg.bar**0.5)
     return Kv.m_as(ureg.gal / (ureg.min * ureg.psi**0.5))
+
+
+# TODO new, needs review, needs to be expanded, needs to be moved into a separate file
+DN_NPS = {
+    6: 1 / 8,
+    8: 1 / 4,
+    10: 3 / 8,
+    15: 1 / 2,
+    20: 3 / 4,
+    25: 1,
+    32: 1 + 1 / 4,
+    40: 1 + 1 / 2,
+    50: 2,
+    65: 2 + 1 / 2,
+    80: 3,
+    90: 3.5,
+    100: 4,
+    150: 6,
+    200: 8,
+    250: 10,
+    300: 12,
+    350: 14,
+    400: 16,
+    450: 18,
+    500: 20,
+    600: 24,
+    700: 28,
+    800: 32,
+    900: 36,
+    1000: 40,
+    1200: 48,
+}
+NPS_DN = {}
+for k, v in DN_NPS.items():
+    NPS_DN[v] = k
+
+
+# TODO new, needs review
+def NPS_to_DN(NPS_size):
+    """Convert NPS pipe size to DN."""
+    if isinstance(NPS_size, ctb.Q_):
+        NPS_size = NPS_size.m_as(u.inch)  # Converting size to number
+    return NPS_DN.get(NPS_size)
+
+
+# TODO new, needs review
+def DN_to_NPS(DN_size):
+    """Convert DN size to NPS."""
+    if isinstance(DN_size, ctb.Q_):
+        DN_size = DN_size.m_as(u.mm)  # Converting size to number
+    return DN_NPS.get(DN_size)
