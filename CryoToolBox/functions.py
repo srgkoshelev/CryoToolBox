@@ -31,7 +31,7 @@ from .flow import (
 from .relief import A_relief_API, PRV_flow, m_max
 from scipy.interpolate import interp1d
 from scipy.integrate import quad
-from enum import Enum, auto
+from enum import Enum
 
 # TNT equivalent Energy of Explosion (ASME PCC-2)
 E_TNT = 4266920 * ureg.J / ureg.kg
@@ -41,8 +41,8 @@ sigma = ureg.stefan_boltzmann_constant
 # Basic thermodynamic functions
 
 
-class NISTError(Exception):
-    """Raised when a calculated property falls outside a NIST comparison."""
+class NISTError(ValueError):
+    """Raised when a requested NIST material property cannot be evaluated."""
 
     def __init__(self, message):
         self.message = message
@@ -672,96 +672,152 @@ def _nist_Cu_log_fit(T, coefs):
     return 10**y
 
 
-def _nist_quad(T1, T2, fun, coefs):
+def _nist_fits(data, coefs=None):
+    """Return temperature-ordered fit definitions for a property."""
+    fits = data.get('fits')
+    if fits is None:
+        fits = ({'range': data['range'],
+                 'coefs': data['coefs'] if coefs is None else coefs},)
+    return tuple(sorted(fits, key=lambda fit: fit['range'][0]))
+
+
+def _nist_fit_at(T, fits):
+    """Return the fit covering ``T``, preferring the upper fit at a boundary."""
+    matches = [fit for fit in fits
+               if fit['range'][0] <= T <= fit['range'][1]]
+    if matches:
+        return matches[-1]
+
+    ranges = ', '.join(f'{low}-{high} K'
+                       for low, high in (fit['range'] for fit in fits))
+    raise NISTError(f'Temperature is out of bounds: {T} K; '
+                    f'valid equation range(s): {ranges}.')
+
+
+def _nist_value(T, data, fits):
+    """Evaluate one property value after validating the equation range."""
+    fit = _nist_fit_at(T, fits)
+    if T < data.get('Tlow', 0):
+        return data['f']
+    return fit.get('fun', data['fun'])(T, fit['coefs'])
+
+
+def _nist_quad(T1, T2, fun, fits):
     """
     Calculate average value of the property for given temperature range.
     https://trc.nist.gov/cryogenics/materials/materialproperties.htm
 
     Parameters
     ----------
-    T : Quantity, temperature
-    coefs : coefficients from NIST cryo properties database
+    T1, T2 : float
+        Temperature bounds in K.
+    fun : callable
+        Default curve-fit function.
+    fits : sequence of mappings
+        Coefficients and equation range for each fit.
 
     Returns
     -------
     thermal property (e.g. thermal conductivity)
     """
-    if T1 == T2:
-        return(fun(T1, coefs))
-    else:
-        return quad(fun, T1, T2, args=coefs)[0] / (T2-T1)
+    low, high = sorted((T1, T2))
+    integral = 0
+    cursor = low
+    for fit in fits:
+        fit_low, fit_high = fit['range']
+        start = max(low, fit_low, cursor)
+        stop = min(high, fit_high)
+        if start >= stop:
+            continue
+        if start > cursor:
+            raise NISTError(f'No NIST equation covers {cursor}-{start} K.')
+        fit_fun = fit.get('fun', fun)
+        integral += quad(fit_fun, start, stop,
+                         args=(fit['coefs'],))[0]
+        cursor = stop
+    if cursor < high:
+        raise NISTError(f'No NIST equation covers {cursor}-{high} K.')
+    return integral / (high-low)
 
 
 def nist_property(material, prop, T1, T2=None, RRR_OFHC=None):
     """
-    Calculate specific heat capacity using NIST properties database.
+    Calculate a solid-material property using the NIST cryogenic database.
     https://trc.nist.gov/cryogenics/materials/materialproperties.htm
 
     Parameters
     ----------
-    T1 : Quantity, temperature
-    T2 : Quantity, temperature
-        used for average value calculation
+    material : Material or str
+        Material identifier.
+    prop : Property or str
+        Property identifier.
+    T1 : Quantity
+        Temperature, or first bound for an average/difference calculation.
+    T2 : Quantity, optional
+        Second temperature bound. For linear expansion, the result is the
+        change from ``T1`` to ``T2``. Other properties return their average
+        over the interval.
+    RRR_OFHC : int, optional
+        Residual-resistivity ratio for OFHC copper thermal conductivity.
 
     Returns
     -------
-    specific heat capacity
+    Quantity
+        Requested property value, interval average, or expansion difference.
     """
+    try:
+        data = _NIST_DATA[material][prop]
+    except (KeyError, TypeError) as exc:
+        raise NISTError(f'No NIST data for material {material!r} and '
+                        f'property {prop!r}.') from exc
+
     if material == Material.OFHC and prop == Property.TC:
         if RRR_OFHC is None:
             logger.warning('RRR for OFHC is not defined. Using RRR=100.')
             RRR_OFHC = 100
         try:
-            coefs = _NIST_DATA[material][prop]['coefs'+str(RRR_OFHC)]
-        except KeyError:
+            coefs = data['coefs'+str(RRR_OFHC)]
+        except KeyError as exc:
             raise NISTError(f'No data for RRR {RRR_OFHC}. '
-                            'Use RRR 50, 100, 150, 300 or 500')
+                            'Use RRR 50, 100, 150, 300 or 500') from exc
     else:
-        coefs = _NIST_DATA[material][prop]['coefs']
-    fun = _NIST_DATA[material][prop]['fun']
-    unit = _NIST_DATA[material][prop]['unit']
-    eq_range = _NIST_DATA[material][prop]['range']
+        coefs = data.get('coefs')
+    fits = _nist_fits(data, coefs)
+    fun = data['fun']
+    unit = data['unit']
 
-    T1 = T1.to(ureg.K).magnitude
-    if prop == Property.LE:
-        Tlow = _NIST_DATA[material][prop]['Tlow']
-        if T1 < Tlow:
-            f = _NIST_DATA[material][prop]['f']
-            return f * unit
-    if T1 < eq_range[0] or T1 > eq_range[1]:
-        raise ValueError(f'Temperature is out of bounds: {T1} for'
-                         f' {eq_range[0]}-{eq_range[1]}'
-                         'limits.')
+    T1 = T1.m_as(ureg.K)
+    value_1 = _nist_value(T1, data, fits)
     if T2 is None:
-        value = fun(T1, coefs)
+        return value_1 * unit
+
+    T2 = T2.m_as(ureg.K)
+    value_2 = _nist_value(T2, data, fits)
+    if prop == Property.LE:
+        value = value_2 - value_1
+    elif T1 == T2:
+        value = value_1
     else:
-        T2 = T2.to(ureg.K).magnitude
-        if prop == Property.LE:
-            value_1 = nist_property(material, prop, T1*ureg.K)
-            value_2 = nist_property(material, prop, T2*ureg.K)
-            value = value_2 - value_1
-            return value
-        else:
-            value = _nist_quad(T1, T2, fun, coefs)
+        value = _nist_quad(T1, T2, fun, fits)
     return value * unit
 
 
-class Material(Enum):
+class Material(str, Enum):
     """Available materials with low temperature with fits NIST."""
-    SS304 = auto()  # AISI 304 Stainless Steel
-    SS316 = auto()  # AISI 316 Stainless Steel
-    AL6061 = auto()  # 6061-T6 Aluminum (UNS A96061)
-    G10 = auto()  # G10
-    PTFE = auto()  # PTFE/Teflon
-    OFHC = auto()  # Oxygen-free High thermal conductivity copper
+    SS304 = 'SS304'  # AISI 304 Stainless Steel
+    SS316 = 'SS316'  # AISI 316 Stainless Steel
+    AL6061 = 'AL6061'  # 6061-T6 Aluminum (UNS A96061)
+    G10 = 'G10'  # G10
+    PTFE = 'PTFE'  # PTFE/Teflon
+    OFHC = 'OFHC'  # Oxygen-free High thermal conductivity copper
 
 
-class Property(Enum):
+class Property(str, Enum):
     """Available low temperature properties from NIST."""
-    TC = auto()  # TC - thermal conductivity, W/(m*K)
-    SH = auto()  # SH - specific heat, J/(kg*K)
-    EC = auto()  # EC - expansion coefficient, 1/K
-    LE = auto()  # LE - linear expansion, dimensionless
+    TC = 'TC'  # TC - thermal conductivity, W/(m*K)
+    SH = 'SH'  # SH - specific heat, J/(kg*K)
+    EC = 'EC'  # EC - expansion coefficient, 1/K
+    LE = 'LE'  # LE - linear expansion, dimensionless
 
 
 _NIST_DATA = {
@@ -792,6 +848,18 @@ _NIST_DATA = {
                       'range': (1, 300),
                       'fun': _nist_log_fit,
                       'unit': ureg.W/(ureg.m*ureg.K)},
+        Property.SH: {'fits': (
+                          {'coefs': [12.2486, -80.6422, 218.743, -308.854,
+                                     239.5296, -89.9982, 3.15315, 8.44996,
+                                     -1.91368],
+                           'range': (4, 50)},
+                          {'coefs': [-1879.464, 3643.198, 76.70125, -6176.028,
+                                     7437.6247, -4305.7217, 1382.4627,
+                                     -237.22704, 17.05262],
+                           'range': (50, 300)},
+                      ),
+                      'fun': _nist_log_fit,
+                      'unit': ureg.J/(ureg.kg*ureg.K)},
     },
     Material.AL6061:
     {

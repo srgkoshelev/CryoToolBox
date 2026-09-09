@@ -493,6 +493,40 @@ class FunctionsTest(unittest.TestCase):
         k = ctb.nist_property(ctb.Material.SS304, ctb.Property.TC, 4 * u.K, T1)
         self.assertAlmostEqual(k, 3.5 / (T1 - 4 * u.K) * u.W / u.m, places=1)
 
+    def test_nist_property_accepts_string_identifiers(self):
+        expected = ctb.nist_property(ctb.Material.SS304, ctb.Property.TC,
+                                     10 * u.K)
+        self.assertEqual(ctb.nist_property('SS304', 'TC', 10 * u.K), expected)
+
+    def test_nist_property_validates_both_interval_bounds(self):
+        with self.assertRaises(ctb.NISTError):
+            ctb.nist_property(ctb.Material.SS304, ctb.Property.TC,
+                              4 * u.K, 301 * u.K)
+        with self.assertRaises(ctb.NISTError):
+            ctb.nist_property(ctb.Material.SS304, ctb.Property.LE, 0 * u.K)
+
+    def test_nist_property_linear_expansion_interval(self):
+        material = ctb.Material.SS304
+        prop = ctb.Property.LE
+        low = ctb.nist_property(material, prop, 4 * u.K)
+        high = ctb.nist_property(material, prop, 300 * u.K)
+        change = ctb.nist_property(material, prop, 4 * u.K, 300 * u.K)
+        reverse = ctb.nist_property(material, prop, 300 * u.K, 4 * u.K)
+        self.assertAlmostEqual(change, high-low)
+        self.assertAlmostEqual(reverse, -change)
+
+    def test_nist_property_piecewise_average(self):
+        material = ctb.Material.SS316
+        prop = ctb.Property.SH
+        low_average = ctb.nist_property(material, prop, 40 * u.K, 50 * u.K)
+        high_average = ctb.nist_property(material, prop, 50 * u.K, 60 * u.K)
+        combined = ctb.nist_property(material, prop, 40 * u.K, 60 * u.K)
+        self.assertAlmostEqual(
+            ctb.nist_property(material, prop, 50 * u.K),
+            100.2389711 * u.J/(u.kg*u.K),
+        )
+        self.assertAlmostEqual(combined, (low_average+high_average)/2)
+
 
 class PipingTest(unittest.TestCase):
     """Piping checks, mostly taken from textbooks."""
