@@ -1,14 +1,23 @@
 """Optional HEPROP backend."""
 
+import os
+import re
+import tempfile
 import unittest
-from math import inf
+import warnings
+from math import inf, isnan, nan
+from unittest import mock
+
+import CoolProp.CoolProp as CP
 
 import CryoToolBox as ctb
-from tests.common import setUpModule, skip_HP_test, skip_RP_test, u
+from CryoToolBox.cp_wrapper import CP_const_unit
+from tests.common import known_defect, setUpModule, skip_HP_test, skip_RP_test, u
 
 
-@unittest.skipIf(skip_HP_test, "Heprop failed to initialize, skipping Heprop tests.")
-class Heprop(unittest.TestCase):
+class HepropChecks:
+    """Comparison of the HEPROP backend with another one."""
+
     reference_offset_properties = {
         "Smolar",
         "Smass",
@@ -116,6 +125,24 @@ class Heprop(unittest.TestCase):
         self.assertGreaterEqual(heprop.T_max, heprop.T)
         self.assertGreaterEqual(heprop.P_max, heprop.P)
 
+
+@unittest.skipIf(skip_HP_test, "Heprop failed to initialize, skipping Heprop tests.")
+class Heprop(HepropChecks, unittest.TestCase):
+    """The installed HEPROP library."""
+
+    def test_all_parameters_match_heos(self):
+        self.assert_backend_matches("HEOS")
+
+    @unittest.skipIf(
+        skip_RP_test, "REFPROP failed to initialize, skipping REFPROP tests."
+    )
+    def test_all_parameters_match_refprop(self):
+        self.assert_backend_matches("REFPROP")
+
+
+class HepropSetup(unittest.TestCase):
+    """Behaviour without a usable library."""
+
     def test_fluid_name(self):
         self.assertRaises(
             ValueError,
@@ -126,11 +153,324 @@ class Heprop(unittest.TestCase):
             backend="HEPROP",
         )
 
+    def test_path_is_not_set(self):
+        with mock.patch.dict(os.environ):
+            os.environ.pop("HEPROPPATH", None)
+            with self.assertRaises(OSError):
+                ctb.ThermState("helium", backend="HEPROP")
+
+    def test_file_is_missing_or_not_a_library(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "heprop.so")
+            with mock.patch.dict(os.environ, HEPROPPATH=path):
+                with self.assertRaises(OSError):
+                    ctb.ThermState("helium", backend="HEPROP")
+                with open(path, "w") as file:
+                    file.write("not a library")
+                with self.assertRaises(OSError):
+                    ctb.ThermState("helium", backend="HEPROP")
+
+    def test_library_without_heprop_function(self):
+        with tempfile.NamedTemporaryFile() as file:
+            with (
+                mock.patch.dict(os.environ, HEPROPPATH=file.name),
+                mock.patch("ctypes.CDLL", return_value=object()),
+                self.assertRaises(OSError),
+            ):
+                ctb.ThermState("helium", backend="HEPROP")
+
+
+def fake_heprop(code1, value1, code2, value2, unit, table, error):
+    """Stand-in for the library function: helium from CoolProp, in SI units.
+
+    It has the arguments of the real function and fills the three rows (state,
+    saturated liquid, saturated vapor) in the column order the adapter expects.
+    Whether the real library uses that order needs the real library to check.
+    """
+    inputs = {
+        1: CP.iP,
+        2: CP.iT,
+        3: CP.iDmass,
+        5: CP.iSmass,
+        6: CP.iHmass,
+        7: CP.iUmass,
+        9: CP.iQ,
+    }
+    assert unit._obj.value == 1, "SI units expected"
+    state = CP.AbstractState("HEOS", "helium")
+    state.update(
+        *CP.generate_update_pair(
+            inputs[code1._obj.value],
+            value1._obj.value,
+            inputs[code2._obj.value],
+            value2._obj.value,
+        )
+    )
+
+    def fill(row, state):
+        def get(output):
+            try:
+                return output()
+            except ValueError:
+                return nan
+
+        D = state.rhomass()
+        quality = state.Q()
+        if not 0 <= quality <= 1:
+            # The adapter takes 0 or less as liquid and 1 or more as gas.
+            quality = -1 if D > state.rhomass_critical() else 2
+        columns = {
+            0: quality,
+            1: state.p(),
+            2: state.T(),
+            3: D,
+            5: get(state.compressibility_factor),
+            8: state.smass(),
+            9: state.hmass(),
+            14: get(state.cpmass),
+            15: get(state.cvmass),
+            17: get(lambda: state.T() * state.isobaric_expansion_coefficient()),
+            19: get(state.isothermal_compressibility),
+            20: get(state.speed_sound),
+            24: get(
+                lambda: -D * state.first_partial_deriv(CP.iHmass, CP.iDmass, CP.iP)
+            ),
+            25: get(state.viscosity),
+            26: get(state.conductivity),
+            27: get(state.Prandtl),
+            29: get(state.surface_tension),
+        }
+        for column, value in columns.items():
+            table[42 * row + column] = value
+
+    fill(0, state)
+    if 0 <= state.Q() <= 1:
+        for row, quality in ((1, 0), (2, 1)):
+            saturated = CP.AbstractState("HEOS", "helium")
+            saturated.update(CP.PQ_INPUTS, state.p(), quality)
+            fill(row, saturated)
+
+
+def fake_library(function, symbol="HEPROP"):
+    """Make the backend load an object with only the given function."""
+    library = type("Library", (), {symbol: staticmethod(function)})()
+    return mock.patch("CryoToolBox.heprop_state._init_he", return_value=library)
+
+
+class HepropAdapter(HepropChecks, unittest.TestCase):
+    """The adapter between ThermState and a stand-in library.
+
+    This checks names, unit conversions and input pairs, not HEPROP itself.
+    """
+
+    def setUp(self):
+        patch = fake_library(fake_heprop)
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def test_all_parameters_match_heos(self):
         self.assert_backend_matches("HEOS")
 
-    @unittest.skipIf(
-        skip_RP_test, "REFPROP failed to initialize, skipping REFPROP tests."
-    )
-    def test_all_parameters_match_refprop(self):
-        self.assert_backend_matches("REFPROP")
+    def test_enthalpy_and_entropy(self):
+        """The stand-in has the same reference state, so these must agree too."""
+        heprop = ctb.ThermState("helium", backend="HEPROP", P=1 * u.bar, T=300 * u.K)
+        reference = ctb.ThermState("helium", P=1 * u.bar, T=300 * u.K)
+        for name in ("Hmass", "Hmolar", "Smass", "Smolar"):
+            self.assert_property_close(heprop, reference, name, 1e-5)
+            with self.subTest(get_si=name):
+                ratio = heprop.get_si(name) / reference.get_si(name)
+                self.assertAlmostEqual(ratio, 1, delta=1e-5)
+
+    def test_values_below_10_K(self):
+        """Dense helium at 3 bar and 6 K, where ideal gas shortcuts are wrong."""
+        heprop = ctb.ThermState("helium", backend="HEPROP", P=3 * u.bar, T=6 * u.K)
+        reference = ctb.ThermState("helium", P=3 * u.bar, T=6 * u.K)
+        for name, tolerance in self.comparable_properties.items():
+            self.assert_property_close(heprop, reference, name, tolerance)
+
+    def test_get_si_matches_properties(self):
+        """get_si and the properties read the library table in separate code."""
+        gas = ctb.ThermState("helium", backend="HEPROP", P=3 * u.bar, T=6 * u.K)
+        boiling = ctb.ThermState("helium", backend="HEPROP", P=1 * u.bar, Q=0.4)
+        checks = [
+            (gas, name)
+            for name in (*self.comparable_properties, "T_min", "T_max", "P_max")
+            if name in CP_const_unit
+            # The adapter has no get_si output for these fluid constants.
+            and name not in ("molar_mass", "gas_constant")
+            and not name.endswith("_critical")
+        ]
+        for state, name in [*checks, (boiling, "surface_tension")]:
+            with self.subTest(name=name):
+                value = getattr(state, name)
+                if isinstance(value, u.Quantity):
+                    value = value.m_as(CP_const_unit[name][1])
+                self.assertAlmostEqual(state.get_si(name) / value, 1, delta=1e-6)
+
+    def test_every_input_pair(self):
+        """Each value must reach the library under its own code, per mass.
+
+        The names come from CoolProp's constants, for example DmolarQ_INPUTS.
+        """
+        codes = {"P": 1, "T": 2, "D": 3, "S": 5, "H": 6, "U": 7, "Q": 9}
+        M = 4.002602e-3  # kg/mol
+        calls = []
+
+        def recorder(code1, value1, code2, value2, unit, table, error):
+            calls.append(
+                {
+                    code1._obj.value: value1._obj.value,
+                    code2._obj.value: value2._obj.value,
+                }
+            )
+
+        with fake_library(recorder):
+            adapter = ctb.ThermState("helium", backend="HEPROP")._AbstractState
+        for constant in filter(lambda name: name.endswith("_INPUTS"), dir(CP)):
+            names = re.findall(r"[DHSU](?:mass|molar)|Qmass|[PTQ]", constant[:-7])
+            with self.subTest(constant):
+                expected = {}
+                for name, value in zip(names, (2.0, 3.0), strict=True):
+                    if name.endswith("molar"):
+                        value = value * M if name == "Dmolar" else value / M
+                    expected[codes[name[0]]] = value
+                adapter.update(getattr(CP, constant), 2.0, 3.0)
+                call = calls[-1]
+                self.assertEqual(expected.keys(), call.keys())
+                for code, value in expected.items():
+                    self.assertAlmostEqual(call[code] / value, 1, delta=1e-6)
+
+    def test_input_pairs(self):
+        """Mass and molar inputs in both orders lead back to 3 bar and 20 K."""
+        reference = ctb.ThermState("helium", P=3 * u.bar, T=20 * u.K)
+        for first, second in (
+            ("P", "T"),
+            ("Dmass", "T"),
+            ("Dmolar", "T"),
+            ("Dmass", "P"),
+            ("Dmolar", "P"),
+            ("Hmass", "P"),
+            ("Hmolar", "P"),
+            ("Smass", "P"),
+            ("Smolar", "P"),
+            ("Umass", "P"),
+            ("Umolar", "P"),
+            ("Hmass", "Smass"),
+            ("Hmolar", "Smolar"),
+            ("Dmass", "Hmass"),
+            ("Dmolar", "Hmolar"),
+            ("Dmass", "Smass"),
+            ("Dmolar", "Smolar"),
+            ("Dmass", "Umass"),
+            ("Dmolar", "Umolar"),
+        ):
+            for names in ((first, second), (second, first)):
+                with self.subTest(names=names):
+                    heprop = ctb.ThermState("helium", backend="HEPROP")
+                    values = [reference.get_si(name) for name in names]
+                    heprop.update_si(names[0], values[0], names[1], values[1])
+                    self.assert_property_close(heprop, reference, "P", 1e-4)
+                    self.assert_property_close(heprop, reference, "T", 1e-4)
+
+    def test_quality_inputs(self):
+        """Helium at 1 bar, 40 % vapor."""
+        reference = ctb.ThermState("helium", P=1 * u.bar, Q=0.4)
+        for given in ("P", "T"):
+            for quality in ("Q", "Qmass"):
+                with self.subTest(given=given, quality=quality):
+                    heprop = ctb.ThermState("helium", backend="HEPROP")
+                    heprop.update_si(quality, 0.4, given, reference.get_si(given))
+                    for name in ("P", "T", "Q", "Qmass", "Dmass"):
+                        self.assert_property_close(heprop, reference, name, 1e-4)
+
+    def test_phase_regions(self):
+        """Critical point of helium: 5.195 K and 2.28 bar."""
+        for T, P in (
+            (3, 1),  # liquid
+            (10, 10),  # above both
+            (300, 1),  # above critical temperature only
+            (4, 5),  # above critical pressure only
+            (5, 0.5),  # gas
+        ):
+            with self.subTest(T=T, P=P):
+                heprop = ctb.ThermState(
+                    "helium", backend="HEPROP", T=T * u.K, P=P * u.bar
+                )
+                reference = ctb.ThermState("helium", T=T * u.K, P=P * u.bar)
+                self.assertEqual(int(reference.phase), int(heprop.phase))
+        two_phase = ctb.ThermState("helium", backend="HEPROP", P=1 * u.bar, Q=0.4)
+        self.assertEqual(6, int(two_phase.phase))
+
+    def test_saturated_outputs(self):
+        """Helium at 1 atm against CoolProp's saturated liquid and vapor."""
+        state = ctb.ThermState("helium", backend="HEPROP", P=1 * u.atm, Q=0.4)
+        adapter = state._AbstractState
+        for quality, saturated_output in (
+            (0, adapter.saturated_liquid_keyed_output),
+            (1, adapter.saturated_vapor_keyed_output),
+        ):
+            for name in ("T", "Dmass", "Hmass"):
+                with self.subTest(quality=quality, name=name):
+                    expected = CP.PropsSI(name, "P", 101325, "Q", quality, "helium")
+                    value = saturated_output(getattr(CP, "i" + name))
+                    self.assertAlmostEqual(value / expected, 1, delta=1e-6)
+
+    def test_lambda_point(self):
+        """The lower limit of the vapor pressure curve: 2.177 K and 5.04 kPa."""
+        state = ctb.ThermState("helium", backend="HEPROP", P=1 * u.bar, T=300 * u.K)
+        self.assertAlmostEqual(2.177, state.T_triple.m_as(u.K), delta=0.002)
+        self.assertAlmostEqual(5.04, state.P_triple.m_as(u.kPa), delta=0.02)
+
+    @known_defect("THM-22")
+    def test_lambda_pressure_before_first_update(self):
+        """A constant of the fluid must not depend on the state being set."""
+        state = ctb.ThermState("helium", backend="HEPROP")
+        self.assertAlmostEqual(5.04, state.P_triple.m_as(u.kPa), delta=0.02)
+
+    def test_unsupported_requests(self):
+        state = ctb.ThermState("helium", backend="HEPROP", P=1 * u.bar, T=300 * u.K)
+        with self.assertRaises(ValueError):
+            _ = state.surface_tension
+        with self.assertRaises(ValueError):
+            state.get_si("surface_tension")
+        with self.assertRaises(ValueError):
+            state._AbstractState.keyed_output(CP.iGWP100)
+        with self.assertRaises(ValueError):
+            state._AbstractState.saturation_ancillary(CP.iP, 0, CP.iDmass, 1.0)
+        with self.assertRaises(ValueError):
+            state._AbstractState.update(-1, 1.0, 1.0)
+
+    def test_lower_case_function_name(self):
+        """Fortran builds export heprop_ instead of HEPROP."""
+        with fake_library(fake_heprop, symbol="heprop_"):
+            state = ctb.ThermState("helium", backend="HEPROP", P=1 * u.bar, T=300 * u.K)
+        self.assertAlmostEqual(300, state.T.m_as(u.K), delta=1e-3)
+
+    def test_library_call_fails(self):
+        def failing(*arguments):
+            raise RuntimeError("crash")
+
+        with fake_library(failing), self.assertRaises(OSError):
+            ctb.ThermState("helium", backend="HEPROP", P=1 * u.bar, T=300 * u.K)
+
+    @known_defect("THM-12")
+    def test_library_reports_an_error(self):
+        """A call that fills nothing must not give a state of zeros.
+
+        The code -1 follows the usual convention of negative error codes; confirm
+        it with the real library.
+        """
+
+        def failing(code1, value1, code2, value2, unit, table, error):
+            error._obj.value = -1
+
+        with fake_library(failing), warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)  # division by zero
+            try:
+                state = ctb.ThermState(
+                    "helium", backend="HEPROP", P=1 * u.bar, T=300 * u.K
+                )
+                density = state.Dmass.m_as(u.kg / u.m**3)
+            except Exception:
+                return
+        self.assertTrue(isnan(density), f"density {density} kg/m3 after an error")
