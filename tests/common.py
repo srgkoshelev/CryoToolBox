@@ -42,6 +42,21 @@ skip_HP_test = not _backend_available(
 )
 
 
+def _two_phase_viscosity():
+    """CoolProp 8.1 and newer raise for the viscosity of a two-phase state."""
+    try:
+        ctb.ThermState("nitrogen", P=2 * u.bar, Q=0.5).viscosity
+        return True
+    except ValueError:
+        return False
+
+
+# Decision D3 of the development plan settles what the package does instead.
+needs_two_phase_viscosity = unittest.skipUnless(
+    _two_phase_viscosity(), "This CoolProp gives no two-phase viscosity (D3)."
+)
+
+
 def known_defect(finding):
     """Mark a test of correct behaviour that the package does not meet yet.
 

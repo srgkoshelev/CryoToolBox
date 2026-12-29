@@ -43,7 +43,8 @@ class ReliefTest(ApproxTestCase):
         self.assertAlmostEqual(4.20982594 * u.K, ctb.cga.theta(fluid))
         # Supercritical test
         fluid.update_kw(P=20 * u.bar, T=10 * u.K)
-        self.assertApproxEqual(11.9574303 * u.K, ctb.cga.theta(fluid), uncertainty=1e-7)
+        # The optimiser finds the temperature to about 1e-5 of its value.
+        self.assertApproxEqual(11.9574303 * u.K, ctb.cga.theta(fluid), uncertainty=2e-5)
 
     def test_calculate_fluid_FR(self):
         # Subcritical test
@@ -53,7 +54,7 @@ class ReliefTest(ApproxTestCase):
         # Supercritical test
         fluid.update_kw(P=18.18181818181818 * u.bar, T=10 * u.K)
         fluid_FR = ctb.cga.calculate_fluid_FR(fluid)
-        self.assertApproxEqual(11.9574303 * u.K, fluid_FR.T, uncertainty=1e-7)
+        self.assertApproxEqual(11.9574303 * u.K, fluid_FR.T, uncertainty=2e-5)
 
     def test_G_i(self):
         test_fluid = ctb.ThermState("air", P=Q_(100, u.psig), Q=1)

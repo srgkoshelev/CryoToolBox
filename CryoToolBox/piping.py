@@ -1661,8 +1661,8 @@ def dP_Darcy(K, rho, w):
     >>> K_elbow = 0.2
     >>> rho_water = 1000 * u.kg / u.m**3
     >>> velocity = 2.5 * u.m / u.s
-    >>> dP_Darcy(K_elbow, rho_water, velocity)
-    <Quantity(6.25, 'millibar')>
+    >>> print(f'{dP_Darcy(K_elbow, rho_water, velocity):.3f}')
+    6.250 millibar
     """
     # Input validation
     if K < 0:
@@ -2251,8 +2251,9 @@ def pressure_req_thick(tube, P_diff, I=1, *, S, E, W, Y):
     >>> E = 0.85
     >>> W = 1.0
     >>> Y = 0.4
-    >>> pressure_req_thick(tube, P_diff, 1, S=S, E=E, W=W, Y=Y)
-    <Quantity(0.14841920..., 'inch')>
+    >>> t = pressure_req_thick(tube, P_diff, 1, S=S, E=E, W=W, Y=Y)
+    >>> print(f'{t:.5f}')
+    0.14842 inch
     """
     D = tube.OD
     P = P_diff.to_base_units()

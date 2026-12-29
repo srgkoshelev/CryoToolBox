@@ -5,7 +5,7 @@ from math import pi, sin, sqrt, tan
 from unittest.mock import MagicMock
 
 import CryoToolBox as ctb
-from tests.common import ht, Q_, setUpModule, u
+from tests.common import ht, needs_two_phase_viscosity, Q_, setUpModule, u
 
 
 class PipingTest(unittest.TestCase):
@@ -329,6 +329,7 @@ class PipingTest(unittest.TestCase):
         dP_adiab = ctb.piping.dP_adiab(m_dot_adiab, air, pipe, state="static")
         self.assertApproxEqual(air.P - P_out, dP_adiab, uncertainty=0.01)
 
+    @needs_two_phase_viscosity
     def test_dP_isot_accepts_two_phase_state_with_real_solution(self):
         fluid = ctb.ThermState("nitrogen", P=2.24 * u.bar, Q=0.18)
         pipe = ctb.piping.Pipe(1, SCH=10, L=1.09e3 * u.inch)
@@ -337,6 +338,7 @@ class PipingTest(unittest.TestCase):
 
         self.assertApproxEqual(0.377 * u.bar, dP.to(u.bar), uncertainty=0.01)
 
+    @needs_two_phase_viscosity
     def test_dP_isot_inverts_m_dot_isot_for_two_phase_state(self):
         fluid = ctb.ThermState("nitrogen", P=2.24 * u.bar, Q=0.18)
         pipe = ctb.piping.Pipe(1, SCH=10, L=1.09e3 * u.inch)
@@ -347,6 +349,7 @@ class PipingTest(unittest.TestCase):
 
         self.assertApproxEqual(fluid.P - P_out, dP, uncertainty=1e-6)
 
+    @needs_two_phase_viscosity
     def test_dP_isot_reports_choked_for_two_phase_state(self):
         fluid = ctb.ThermState("nitrogen", P=2.24 * u.bar, Q=0.18)
         pipe = ctb.piping.Pipe(1, SCH=10, L=1.09e3 * u.inch)
