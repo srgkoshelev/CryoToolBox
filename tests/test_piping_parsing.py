@@ -1,9 +1,10 @@
 """Text patterns for pipe and tube sizes and element creation."""
 
+import copy
 import unittest
 
 import CryoToolBox as ctb
-from tests.common import Q_, setUpModule, u
+from tests.common import ApproxTestCase, known_defect, Q_, setUpModule, u
 
 
 class TestTubePattern(unittest.TestCase):
@@ -33,7 +34,7 @@ class TestTubePattern(unittest.TestCase):
         self.assertTrue(self._matches("5 cm x 7 cm"))
 
     def test_micrometers(self):
-        # both µm (Unicode mu) and plain "um"
+        # Plain "um" only: the pattern does not know the Unicode "µm"
         self.assertTrue(self._matches("100 um x 200 um"))
 
     def test_mixed_units(self):
@@ -263,8 +264,39 @@ class TestLineContext(unittest.TestCase):
         self.assertIn("[m]", s)
         self.assertIn("NPS 1 SCH 10", s)
 
+    def test_unknown_attribute_raises(self):
+        ctx = ctb.piping.LineContext.from_string("NPS 1 SCH 40", length_unit="m")
+        with self.assertRaises(AttributeError):
+            ctx.OD  # a dimension of tubes, not of NPS pipe
 
-class TestCreateElement(unittest.TestCase):
+    @known_defect("PIP-25")
+    def test_mixed_fraction(self):
+        """1 1/2 inch is the usual way to write NPS 1.5."""
+        ctx = ctb.piping.LineContext.from_string('1 1/2" SCH 40', length_unit="m")
+        self.assertAlmostEqual(ctx.D_nom, 1.5)
+        self.assertEqual(ctx.SCH, 40)
+
+    @known_defect("PIP-25")
+    def test_tube_fractions_without_spaces(self):
+        """Same size as with spaces around the x."""
+        ctx = ctb.piping.LineContext.from_string('1/2"x1/16"', length_unit="m")
+        self.assertAlmostEqual(ctx.OD.m_as(u.inch), 0.5)
+        self.assertAlmostEqual(ctx.wall.m_as(u.inch), 0.0625)
+
+    @known_defect("PIP-26")
+    def test_impossible_tube_size_is_refused(self):
+        """Wall larger than OD, and sizes without a number."""
+        for text in ('0.035" x 0.5"', '" x "'):
+            with self.subTest(text), self.assertRaises(ValueError):
+                ctb.piping.LineContext.from_string(text, length_unit="m")
+
+    @known_defect("PIP-32")
+    def test_copy(self):
+        ctx = ctb.piping.LineContext.from_string("NPS 1 SCH 40", length_unit="m")
+        self.assertEqual(ctx, copy.deepcopy(ctx))
+
+
+class TestCreateElement(ApproxTestCase):
     def setUp(self):
         self.ctx_tube = ctb.piping.LineContext.from_string(
             '0.5"x0.035"', length_unit="m"
@@ -285,6 +317,13 @@ class TestCreateElement(unittest.TestCase):
         self.assertEqual(el2.D, 1.0)
         self.assertEqual(el2.SCH, 10)
         self.assertEqual(el2.L, 3.0 * u.m)
+
+    def test_length_unit_is_used(self):
+        """A run of 10 with the unit ft is 10 ft long, not 10 m."""
+        for text in ("NPS 1 SCH 40", '0.5"x0.035"'):
+            ctx = ctb.piping.LineContext.from_string(text, length_unit="ft")
+            run = ctb.piping.create_element(10, ctx)
+            self.assertApproxEqual(3.048 * u.m, run.L, uncertainty=1e-6)
 
     def test_elbow_creation(self):
         el1 = ctb.piping.create_element("elbow", self.ctx_tube)
@@ -312,6 +351,12 @@ class TestCreateElement(unittest.TestCase):
         el_branch = ctb.piping.create_element("teeb", self.ctx_pipe)
         self.assertEqual(el_branch.direction, "branch")
 
+    def test_tee_has_the_size_of_the_line(self):
+        tee = ctb.piping.create_element("teeb", self.ctx_tube)
+        self.assertEqual(tee.wall, 0.035 * u.inch)
+        tee = ctb.piping.create_element("teeb", self.ctx_pipe)
+        self.assertEqual(tee.SCH, 10)
+
     def test_valve_creation(self):
         el = ctb.piping.create_element("cv=2.5", self.ctx_tube)
         self.assertIsInstance(el, ctb.piping.Valve)
@@ -325,3 +370,21 @@ class TestCreateElement(unittest.TestCase):
     def test_unrecognized_description_raises(self):
         with self.assertRaises(ValueError):
             ctb.piping.create_element("foobar", self.ctx_tube)
+
+    def test_valve_passes_its_Cv(self):
+        """Definition: Cv = 2.5 passes 2.5 gpm of 60 degF water at 1 psi."""
+        water = ctb.ThermState("water", P=5 * u.bar, T=Q_(60, u.degF))
+        m_dot = 2.5 * u.gal / u.min * water.Dmass
+        for ctx in (self.ctx_tube, self.ctx_pipe):
+            valve = ctb.piping.create_element("Cv=2.5", ctx)
+            dP = ctb.piping.dP_incomp(m_dot, water, [valve])
+            self.assertApproxEqual(1 * u.psi, dP, uncertainty=2e-3)
+
+    @known_defect("PIP-26")
+    def test_elbow_angle_is_not_ignored(self):
+        """elbow45 is a 45 degree elbow or an error, not 90 degrees."""
+        try:
+            elbow = ctb.piping.create_element("elbow45", self.ctx_pipe)
+        except ValueError:
+            return
+        self.assertAlmostEqual(elbow.angle.m_as(u.deg), 45)
