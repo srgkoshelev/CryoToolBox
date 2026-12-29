@@ -34,11 +34,11 @@ def circle_area(D):
 
     Examples
     --------
-    >>> circle_area(4 * ureg.meter)
-    <Quantity(12.566370614359172, 'meter ** 2')>
+    >>> print(f'{circle_area(4 * ureg.meter):.4f}')
+    12.5664 meter ** 2
 
-    >>> circle_area(2.5 * ureg.inch)
-    <Quantity(4.908738521234052, 'inch ** 2')>
+    >>> print(f'{circle_area(2.5 * ureg.inch):.4f}')
+    4.9087 inch ** 2
 
     """
     return pi * D**2 / 4
@@ -73,11 +73,11 @@ def cylinder_volume(D, H):
 
     Examples
     --------
-    >>> cylinder_volume(4 * ureg.meter, 6 * ureg.meter)
-    <Quantity(75.39822368615503, 'meter ** 3')>
+    >>> print(f'{cylinder_volume(4 * ureg.meter, 6 * ureg.meter):.4f}')
+    75.3982 meter ** 3
 
-    >>> cylinder_volume(2.5 * ureg.inch, 8 * ureg.inch)
-    <Quantity(19.634954084936208, 'inch ** 3')>
+    >>> print(f'{cylinder_volume(2.5 * ureg.inch, 8 * ureg.inch):.4f}')
+    39.2699 inch ** 3
 
     """
     return pi * D**2 * H / 4

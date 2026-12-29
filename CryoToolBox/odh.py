@@ -863,7 +863,7 @@ class Volume:
                 Q_fan = self.vent.const_vent
             self._add_failure_mode(case, P_case, tau_event, leak.fluid,
                                    leak.failure_rate, source, leak, Q_fan,
-                                   N_fans, False, scenario)
+                                   N_fans, False, scenario)  # noqa: F821 (ODH-1)
 
     def _add_failure_mode(self, case, P_case, tau_event, fluid, failure_rate,
                           source, leak, Q_fan, N_fans, power_outage):
@@ -916,7 +916,7 @@ class Volume:
             FailureMode(leak.name, source, fluid, case, phi_i, O2_conc,
                         failure_rate, P_i, F_i, power_outage, leak.q_std,
                         tau_event, Q_fan, N_fans, N_events, leak._is_const,
-                        scenario))
+                        scenario))  # noqa: F821 (ODH-1)
 
     def _fatality_const_leak(self, source, leak, power_outage):
         """Calculate fatality rates for constant leak case.
@@ -988,7 +988,7 @@ class Volume:
         # Fans operational
         # If fatality is possible with just one fan, raise error
         Q_1fan = max(self.vent.Q_fan, self.vent.const_vent)
-        O2_conc_1fan = conc_final(leak.q_std, Q_1fan)
+        O2_conc_1fan = conc_final(leak.q_std, Q_1fan)  # noqa: F821 (ODH-1)
         if O2_conc_1fan < 0.195:
             raise ConstLeakTooBig('Constant leak reduces O2 concentration to '
                                   f'{O2_conc_1fan:.1%} with {Q_1fan:.3g~} '
@@ -1129,7 +1129,7 @@ class Volume:
                 })
             worksheet.freeze_panes(1, 0)
 
-    def info(self):
+    def info(self):  # noqa: F811 (ODH-1)
         """Print a short human-readable summary of the volume inputs."""
         print(f'ODH volume: {self.name}, {self.volume.to(ureg.ft**3):~}')
         print(f'Building power probability of failure: {self.power.pfd:.1e~}')

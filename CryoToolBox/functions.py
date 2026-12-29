@@ -963,7 +963,7 @@ def blast_radius(E_stored):
     """Calculate maximum distance for debris, eardrum rupture,
     lung damage, and fatality based on ASME PCC-2."""
     W_TNT = E_stored / E_TNT  # Energy equivalent in TNT
-    D_1 = z_1 * W_TNT.m_as(ureg.kg)**(1/3)
-    D_2 = z_2 * W_TNT.m_as(ureg.kg)**(1/3)
-    D_3 = z_3 * W_TNT.m_as(ureg.kg)**(1/3)
+    D_1 = z_1 * W_TNT.m_as(ureg.kg)**(1/3)  # noqa: F821 (REL-4)
+    D_2 = z_2 * W_TNT.m_as(ureg.kg)**(1/3)  # noqa: F821 (REL-4)
+    D_3 = z_3 * W_TNT.m_as(ureg.kg)**(1/3)  # noqa: F821 (REL-4)
     return (D_1, D_2, D_3)

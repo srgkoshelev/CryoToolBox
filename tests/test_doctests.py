@@ -1,24 +1,23 @@
-"""Run the examples in the docstrings as tests."""
+"""Run the examples in the package docstrings as tests."""
 
 import doctest
+import importlib
+import pkgutil
 
 import CryoToolBox as ctb
 
+OPTIONS = (
+    doctest.ELLIPSIS | doctest.NORMALIZE_WHITESPACE | doctest.IGNORE_EXCEPTION_DETAIL
+)
+
 
 def load_tests(loader, tests, ignore):
-    """
-    Load unit tests and doctests with ellipsis support.
-
-    This function is automatically called by unittest when discovering tests.
-    It adds doctests from the ctb.piping module with ellipsis directive enabled.
-    """
-    # Add doctests with ellipsis and other useful flags
-    tests.addTests(
-        doctest.DocTestSuite(
-            ctb.piping,
-            optionflags=doctest.ELLIPSIS
-            | doctest.NORMALIZE_WHITESPACE
-            | doctest.IGNORE_EXCEPTION_DETAIL,
+    """Add the examples of every module; unittest calls this function itself."""
+    for info in pkgutil.iter_modules(ctb.__path__):
+        module = importlib.import_module(f"CryoToolBox.{info.name}")
+        tests.addTests(
+            doctest.DocTestSuite(
+                module, extraglobs={"ureg": ctb.ureg}, optionflags=OPTIONS
+            )
         )
-    )
     return tests
