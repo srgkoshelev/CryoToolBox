@@ -99,6 +99,20 @@ checks, e.g., Reynolds number or Darcy friction factor:
 0.026363992431440168
 ```
 
+A liquid-vapor mixture has no viscosity of its own. For friction in pipes,
+`two_phase_viscosity` calculates a mixture value with a named model:
+`'cicchitti'` (default), `'mcadams'` or `'dukler'`. Expect about 30 %
+uncertainty in the pressure drop:
+
+``` python
+>>> boiling = ctb.ThermState('helium', P=1.2*u.bar, Q=0.3)
+>>> mu = ctb.two_phase_viscosity(boiling)
+>>> print(f"{mu.to('uPa*s'):.2f~P}")
+2.54 µPa·s
+>>> Re = (m_dot * pipe_1in.ID / (pipe_1in.area * mu)).m_as('')
+>>> f_Darcy = ctb.piping.f_Darcy(Re, eps_r)
+```
+
 The inverse problem of maximum flow rate calculation is also handled:
 
 ``` python

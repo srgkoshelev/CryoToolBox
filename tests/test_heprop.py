@@ -415,6 +415,19 @@ class HepropAdapter(HepropChecks, unittest.TestCase):
                     value = saturated_output(getattr(CP, "i" + name))
                     self.assertAlmostEqual(value / expected, 1, delta=1e-6)
 
+    def test_two_phase_viscosity(self):
+        for model in ("cicchitti", "mcadams", "dukler"):
+            for Q in (0, 0.4, 1):
+                with self.subTest(model=model, Q=Q):
+                    heprop, reference = (
+                        ctb.two_phase_viscosity(
+                            ctb.ThermState("helium", backend=backend, P=1 * u.bar, Q=Q),
+                            model,
+                        )
+                        for backend in ("HEPROP", "HEOS")
+                    )
+                    self.assertAlmostEqual((heprop / reference).m_as(""), 1, delta=1e-6)
+
     def test_lambda_point(self):
         """The lower limit of the vapor pressure curve: 2.177 K and 5.04 kPa."""
         state = ctb.ThermState("helium", backend="HEPROP", P=1 * u.bar, T=300 * u.K)

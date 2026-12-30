@@ -39,6 +39,44 @@ class RefPropTest(unittest.TestCase):
         fluid.set_mole_fractions(0.7812, 0.0092, 0.2096)
         return fluid
 
+    def test_two_phase_viscosity(self):
+        """Neon, which CoolProp has no viscosity for."""
+        liquid, vapor, fluid = (
+            ht.ThermState("neon", backend="REFPROP", P=1.2 * u.bar, Q=Q)
+            for Q in (0, 1, 0.3)
+        )
+        self.assertNIST(
+            (0.3 * vapor.viscosity + 0.7 * liquid.viscosity).m_as(u.Pa * u.s),
+            ht.two_phase_viscosity(fluid).m_as(u.Pa * u.s),
+            criteria=1e-6,
+        )
+
+    def test_two_phase_viscosity_of_mixture(self):
+        """Liquid and vapor differ in composition, and Q in mass and moles.
+
+        The phases are set up again as separate fluids.
+        """
+        fluid = ht.ThermState("nitrogen&oxygen", backend="REFPROP")
+        fluid.set_mole_fractions(0.79, 0.21)
+        fluid.update_kw(P=1 * u.atm, Q=0.3)
+        state = fluid._AbstractState
+        mu = []
+        for Q, fractions in (
+            (0, state.mole_fractions_liquid()),
+            (1, state.mole_fractions_vapor()),
+        ):
+            phase = ht.ThermState("nitrogen&oxygen", backend="REFPROP")
+            phase.set_mole_fractions(*fractions)
+            phase.update_kw(P=1 * u.atm, Q=Q)
+            mu.append((phase.viscosity.m_as(u.Pa * u.s), phase.M))
+        (mu_l, M_l), (mu_g, M_g) = mu
+        x = 0.3 * M_g / (0.3 * M_g + 0.7 * M_l)
+        self.assertNIST(
+            x * mu_g + (1 - x) * mu_l,
+            ht.two_phase_viscosity(fluid).m_as(u.Pa * u.s),
+            criteria=1e-6,
+        )
+
     def test_air(self):
         self.assertNIST(28.958600656, self.make_air_mixture().M)
 

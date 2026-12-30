@@ -13,6 +13,7 @@ should split these groups into more focused modules.
 """
 
 from math import log, log10, pi
+import CoolProp.CoolProp as CP
 from .std_conditions import ureg, Q_, P_NTP
 from .constants import AIR
 from .cp_wrapper import ThermState
@@ -206,6 +207,82 @@ def Re(fluid, m_dot, D_H, A_cross):
     mu = fluid.viscosity
     Re_ = v * D_H * rho / mu
     return float(Re_)
+
+
+def two_phase_viscosity(fluid, model='cicchitti'):
+    """
+    Calculate viscosity of a liquid-vapor mixture for friction in pipes.
+
+    A mixture has no viscosity of its own. Each model is a convention for the
+    Reynolds number of two-phase flow that is treated as a single fluid with
+    the density of the mixture, `fluid.Dmass`. The result is not suitable for
+    heat transfer.
+
+    Parameters
+    ----------
+    fluid : ThermState object describing two-phase state, 0 <= Q <= 1
+    model : 'cicchitti' (default), 'mcadams' or 'dukler'
+
+    Returns
+    -------
+    Quantity {length: -1, mass: 1, time: -1}
+        mixture viscosity
+
+    Raises
+    ------
+    ValueError
+        if the state is not two-phase or the model is unknown
+
+    Notes
+    -----
+    x is the mass fraction of vapor, beta its volume fraction without slip, l
+    is saturated liquid and g is saturated vapor:
+
+    - cicchitti: mu = x*mu_g + (1-x)*mu_l
+    - mcadams: 1/mu = x/mu_g + (1-x)/mu_l
+    - dukler: mu = beta*mu_g + (1-beta)*mu_l
+
+    Expect about 30 % uncertainty in the pressure drop with any model.
+    Measured values were up to about twice the calculated ones for hydrogen,
+    and for nitrogen with less than 15 % vapor. For helium the models give
+    nearly the same friction. For nitrogen and argon cicchitti typically gives
+    10 to 15 % more than mcadams, and dukler slightly less. Comparing the
+    models shows whether the choice matters. None of them covers separated
+    flow, which can occur in large horizontal pipes at low velocity.
+
+    Examples
+    --------
+    >>> import CryoToolBox as ctb
+    >>> fluid = ctb.ThermState('helium', P=1.2*ureg.bar, Q=0.3)
+    >>> print(f"{two_phase_viscosity(fluid).to('uPa*s'):.2f~P}")
+    2.54 µPa·s
+    """
+    if model not in ('cicchitti', 'mcadams', 'dukler'):
+        raise ValueError(
+            f"Unknown two-phase viscosity model {model!r}. "
+            "Use 'cicchitti', 'mcadams' or 'dukler'.")
+    Q = fluid.Q
+    # Rounding can put a saturated state slightly outside of 0 <= Q <= 1.
+    if not -1e-9 < Q < 1 + 1e-9:
+        raise ValueError(
+            f'The state is not two-phase (Q = {Q}). '
+            'Use fluid.viscosity for a single phase.')
+    if Q in (0, 1):
+        # HEPROP can report these values for a single phase as well.
+        return fluid.viscosity
+    x = fluid.Qmass if 0 < Q < 1 else round(Q)
+
+    liquid = fluid._AbstractState.saturated_liquid_keyed_output
+    vapor = fluid._AbstractState.saturated_vapor_keyed_output
+    mu_l, mu_g = liquid(CP.iviscosity), vapor(CP.iviscosity)
+    if model == 'cicchitti':
+        mu = x*mu_g + (1-x)*mu_l
+    elif model == 'mcadams':
+        mu = 1 / (x/mu_g + (1-x)/mu_l)
+    else:
+        V_l, V_g = (1-x)/liquid(CP.iDmass), x/vapor(CP.iDmass)
+        mu = (V_g*mu_g + V_l*mu_l) / (V_g+V_l)
+    return mu * ureg.Pa * ureg.s
 
 
 def Pr(fluid):

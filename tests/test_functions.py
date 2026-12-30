@@ -3,7 +3,9 @@
 import logging
 import math
 import unittest
+from types import SimpleNamespace
 
+import CoolProp.CoolProp as CP
 from CoolProp.CoolProp import PropsSI
 from scipy.integrate import quad
 from scipy.optimize import brentq
@@ -506,6 +508,112 @@ class DimensionlessTest(ApproxTestCase):
                     theta = sum(C * math.exp(-(z**2) * Fo) for z, C in terms)
                     Fo_calc = ctb.Fo_cyl(theta, Bi)
                     self.assertApproxEqual(Fo, Fo_calc.m_as(""), 0.01)
+
+
+class TwoPhaseViscosityTest(ApproxTestCase):
+    """Mixture viscosity for the friction of two-phase flow"""
+
+    models = ("cicchitti", "mcadams", "dukler")
+
+    def boiling(self, name="nitrogen", **kwargs):
+        return ctb.ThermState(name, P=1.2 * u.bar, **kwargs)
+
+    def test_published_examples(self):
+        """Examples in the documentation of the library fluids, two-phase flow.
+
+        x = 0.4, liquid 1e-3 Pa*s and 850 kg/m3, gas 1e-5 Pa*s and 1.2 kg/m3.
+        The molar quality differs, as in a mixture; the formulas are per mass.
+        """
+        liquid = {CP.iviscosity: 1e-3, CP.iDmass: 850}
+        gas = {CP.iviscosity: 1e-5, CP.iDmass: 1.2}
+        state = SimpleNamespace(
+            Q=0.7,
+            Qmass=0.4,
+            _AbstractState=SimpleNamespace(
+                saturated_liquid_keyed_output=liquid.__getitem__,
+                saturated_vapor_keyed_output=gas.__getitem__,
+            ),
+        )
+        for model, expected in (
+            ("cicchitti", 0.000604),
+            ("mcadams", 2.4630541871921184e-05),
+            ("dukler", 1.2092040385066917e-05),
+        ):
+            with self.subTest(model=model):
+                mu = ctb.two_phase_viscosity(state, model=model)
+                self.assertApproxEqual(expected * u.Pa * u.s, mu, 1e-9)
+
+    def test_fluids(self):
+        """The formulas with CoolProp's saturated liquid and vapor."""
+        x = 0.3
+        for name in ("helium", "hydrogen", "nitrogen", "argon", "oxygen"):
+            mu_l, mu_g, rho_l, rho_g = (
+                PropsSI(output, "P", 1.2e5, "Q", Q, name)
+                for output in ("viscosity", "Dmass")
+                for Q in (0, 1)
+            )
+            rho = 1 / (x / rho_g + (1 - x) / rho_l)
+            for model, expected in (
+                ("cicchitti", x * mu_g + (1 - x) * mu_l),
+                ("mcadams", mu_l * mu_g / (x * mu_l + (1 - x) * mu_g)),
+                ("dukler", rho * (x * mu_g / rho_g + (1 - x) * mu_l / rho_l)),
+            ):
+                with self.subTest(name=name, model=model):
+                    mu = ctb.two_phase_viscosity(self.boiling(name, Q=x), model)
+                    self.assertApproxEqual(expected * u.Pa * u.s, mu, 1e-6)
+
+    def test_default(self):
+        """Cicchitti, decision D18."""
+        fluid = self.boiling(Q=0.3)
+        self.assertEqual(
+            ctb.two_phase_viscosity(fluid, model="cicchitti"),
+            ctb.two_phase_viscosity(fluid),
+        )
+
+    def test_saturated_liquid_and_vapor(self):
+        """The ends of the range must give the viscosity of the single phase."""
+        for Q in (0, 1):
+            expected = PropsSI("viscosity", "P", 1.2e5, "Q", Q, "nitrogen")
+            for model in self.models:
+                with self.subTest(Q=Q, model=model):
+                    mu = ctb.two_phase_viscosity(self.boiling(Q=Q), model)
+                    self.assertApproxEqual(expected * u.Pa * u.s, mu, 1e-9)
+
+    def test_rounding_at_saturation(self):
+        """Saturated states set by enthalpy may have Q = -5e-12 or 1 + 5e-12."""
+        for Q in (0, 1):
+            expected = PropsSI("viscosity", "P", 1.2e5, "Q", Q, "nitrogen")
+            H = self.boiling(Q=Q).Hmass
+            for dH in (-1e-6, 1e-6):
+                fluid = self.boiling(Hmass=H + dH * u.J / u.kg)
+                for model in self.models:
+                    with self.subTest(Q=fluid.Q, model=model):
+                        mu = ctb.two_phase_viscosity(fluid, model)
+                        self.assertApproxEqual(expected * u.Pa * u.s, mu, 1e-6)
+
+    def test_single_phase(self):
+        """Liquid, gas, supercritical and undefined states are refused."""
+        for fluid in (
+            self.boiling(T=70 * u.K),
+            self.boiling(T=300 * u.K),
+            ctb.ThermState("nitrogen", P=40 * u.bar, T=130 * u.K),
+            ctb.ThermState("nitrogen"),
+        ):
+            with self.subTest(Q=fluid.Q):
+                with self.assertRaisesRegex(ValueError, "fluid.viscosity"):
+                    ctb.two_phase_viscosity(fluid)
+
+    def test_unknown_model(self):
+        """The message must list the formulas, also at the ends of the range."""
+        for Q in (0, 0.3):
+            with self.assertRaisesRegex(ValueError, "cicchitti.*mcadams.*dukler"):
+                ctb.two_phase_viscosity(self.boiling(Q=Q), model="unknown")
+
+    def test_state_is_kept(self):
+        fluid = self.boiling(Q=0.3)
+        before = fluid.Q, fluid.P, fluid.T, fluid.Dmass, fluid.Hmass
+        ctb.two_phase_viscosity(fluid)
+        self.assertEqual(before, (fluid.Q, fluid.P, fluid.T, fluid.Dmass, fluid.Hmass))
 
 
 class Nu_test(ApproxTestCase):
