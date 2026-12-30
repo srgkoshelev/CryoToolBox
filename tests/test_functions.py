@@ -591,6 +591,18 @@ class TwoPhaseViscosityTest(ApproxTestCase):
                         mu = ctb.two_phase_viscosity(fluid, model)
                         self.assertApproxEqual(expected * u.Pa * u.s, mu, 1e-6)
 
+    def test_ends_without_saturated_outputs(self):
+        """The viscosity of the state itself is right at both ends.
+
+        REFPROP has no saturated outputs if Q is outside of the range by
+        rounding. HEPROP can report Q = 0 or 1 away from saturation.
+        """
+        mu = 2e-5 * u.Pa * u.s
+        for Q in (-1e-12, 0, 1, 1 + 1e-12):
+            with self.subTest(Q=Q):
+                fluid = SimpleNamespace(Q=Q, viscosity=mu)
+                self.assertEqual(mu, ctb.two_phase_viscosity(fluid))
+
     def test_single_phase(self):
         """Liquid, gas, supercritical and undefined states are refused."""
         for fluid in (
@@ -598,6 +610,10 @@ class TwoPhaseViscosityTest(ApproxTestCase):
             self.boiling(T=300 * u.K),
             ctb.ThermState("nitrogen", P=40 * u.bar, T=130 * u.K),
             ctb.ThermState("nitrogen"),
+            # REFPROP gives such values for slightly subcooled liquid or
+            # superheated gas.
+            SimpleNamespace(Q=-1e-6),
+            SimpleNamespace(Q=1 + 1e-6),
         ):
             with self.subTest(Q=fluid.Q):
                 with self.assertRaisesRegex(ValueError, "fluid.viscosity"):
